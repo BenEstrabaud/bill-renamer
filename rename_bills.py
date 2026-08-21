@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 """Rename bill PDFs based on their content: <Type>_YY-MM-DD.pdf"""
 
+import argparse
 import pdfplumber
 import os
 import re
-import sys
 from datetime import datetime
-
-BILLS_DIR = os.path.dirname(os.path.abspath(__file__))
 
 MONTHS = {
     "january": 1, "february": 2, "march": 3, "april": 4,
@@ -16,42 +14,88 @@ MONTHS = {
 }
 
 
-def extract_info(pdf_path):
-    with pdfplumber.open(pdf_path) as pdf:
-        text = pdf.pages[0].extract_text() or ""
+def parse_month_date(day, month_str, year):
+    month = MONTHS.get(month_str.lower())
+    if not month:
+        return None
+    return datetime(int(year), month, int(day))
 
-    # Extract tariff type (e.g. "Tariff Gas", "Tariff Electricity")
+
+def extract_energia(text):
+    """Energia-style bills: 'Tariff Gas' / 'Tariff Electricity' + 'Date of this Bill'."""
     tariff_match = re.search(r"Tariff\s+(\w+)", text)
     if not tariff_match:
         return None, None
     bill_type = tariff_match.group(1)
 
-    # Extract date: "DateofthisBill 24November2025" or "Date of this Bill 24 November 2025"
     date_match = re.search(
         r"Date\s*of\s*(?:this\s*)?Bill\s*(\d{1,2})\s*([A-Za-z]+)\s*(\d{4})", text
     )
     if not date_match:
         return bill_type, None
     day, month_str, year = date_match.groups()
-    month = MONTHS.get(month_str.lower())
-    if not month:
-        return bill_type, None
-    bill_date = datetime(int(year), month, int(day))
+    return bill_type, parse_month_date(day, month_str, year)
 
-    return bill_type, bill_date
+
+def extract_vodafone(text):
+    """Vodafone broadband bills: 'Vodafone' + 'Bill issue date'."""
+    if "Vodafone" not in text:
+        return None, None
+
+    bill_type = "Broadband"
+
+    date_match = re.search(
+        r"Bill issue date:\s*(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})", text
+    )
+    if not date_match:
+        return bill_type, None
+    day, month_str, year = date_match.groups()
+    return bill_type, parse_month_date(day, month_str, year)
+
+
+EXTRACTORS = [extract_energia, extract_vodafone]
+
+
+def extract_info(pdf_path):
+    with pdfplumber.open(pdf_path) as pdf:
+        text = pdf.pages[0].extract_text() or ""
+
+    for extractor in EXTRACTORS:
+        bill_type, bill_date = extractor(text)
+        if bill_type:
+            return bill_type, bill_date
+
+    return None, None
 
 
 def main():
-    dry_run = "--dry-run" in sys.argv
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "directory",
+        nargs="?",
+        default=".",
+        help="Directory containing the bill PDFs (default: current directory)",
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Preview renames without applying them"
+    )
+    args = parser.parse_args()
 
-    pdf_files = [f for f in os.listdir(BILLS_DIR) if f.lower().endswith(".pdf")]
+    bills_dir = os.path.abspath(args.directory)
+    if not os.path.isdir(bills_dir):
+        print(f"Not a directory: {bills_dir}")
+        return
+
+    dry_run = args.dry_run
+
+    pdf_files = [f for f in os.listdir(bills_dir) if f.lower().endswith(".pdf")]
     if not pdf_files:
         print("No PDF files found.")
         return
 
     used_names = set()
     for filename in sorted(pdf_files):
-        filepath = os.path.join(BILLS_DIR, filename)
+        filepath = os.path.join(bills_dir, filename)
         try:
             bill_type, bill_date = extract_info(filepath)
         except Exception as e:
@@ -72,7 +116,7 @@ def main():
             counter += 1
         used_names.add(new_name)
 
-        new_path = os.path.join(BILLS_DIR, new_name)
+        new_path = os.path.join(bills_dir, new_name)
 
         if dry_run:
             print(f"WOULD RENAME  {filename}  ->  {new_name}")
